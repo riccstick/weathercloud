@@ -246,14 +246,15 @@ def make_temperature_chart(observations_by_station: dict[str, list[dict[str, obj
     for station_index, (station_id, observations) in enumerate(observations_by_station.items()):
         hourly: dict[datetime, list[float]] = defaultdict(list)
         for record in observations:
+            timestamp = datetime.fromisoformat(str(record["timestamp"]))
+            hour = timestamp.replace(minute=0, second=0, microsecond=0)
+            hourly.setdefault(hour, [])
             raw_temperature = record.get("temperature_c")
             if raw_temperature is None:
                 continue
             temperature = float(raw_temperature)
             if not math.isfinite(temperature):
                 continue
-            timestamp = datetime.fromisoformat(str(record["timestamp"]))
-            hour = timestamp.replace(minute=0, second=0, microsecond=0)
             hourly[hour].append(temperature)
 
         buckets = sorted(hourly)
@@ -262,8 +263,9 @@ def make_temperature_chart(observations_by_station: dict[str, list[dict[str, obj
         figure.add_trace(
             go.Scatter(
                 x=[bucket.isoformat() for bucket in buckets],
-                y=[sum(hourly[bucket]) / len(hourly[bucket]) for bucket in buckets],
+                y=[sum(hourly[bucket]) / len(hourly[bucket]) if hourly[bucket] else None for bucket in buckets],
                 mode="lines",
+                connectgaps=False,
                 name=STATIONS[station_id],
                 line={"color": qualitative.Plotly[station_index % len(qualitative.Plotly)], "width": 2},
                 hovertemplate="%{x}<br>%{y:.1f} °C<extra>%{fullData.name}</extra>",
@@ -282,10 +284,11 @@ def latest_summary(station_name: str, observations: list[dict[str, object]]) -> 
     timestamp = datetime.fromisoformat(str(latest["timestamp"]))
     temperature = latest.get("temperature_c")
     temperature_text = "temperature unavailable" if temperature is None else f"{float(temperature):.1f} °C"
-    rain = float(latest["rain_today_mm"])
+    rain = latest.get("rain_today_mm")
+    rain_text = "rain unavailable" if rain is None else f"{float(rain):.1f} mm rain today"
     return (
         f"{station_name} · latest update {timestamp:%d %b %Y, %H:%M %Z} · "
-        f"{temperature_text} · {rain:.1f} mm rain today"
+        f"{temperature_text} · {rain_text}"
     )
 
 

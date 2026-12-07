@@ -37,12 +37,18 @@ jobs:
         id: collect
         run: |
           failed=0
+          failed_stations=""
           for station_id in d7978634673 d7139585049; do
+            echo "::group::Collect station $station_id"
             if ! uv run --frozen update-rainfall --station-id "$station_id"; then
               failed=1
+              failed_stations="${failed_stations:+$failed_stations, }$station_id"
+              echo "::error title=Weathercloud collection failed::Station $station_id could not be collected. See the error above."
             fi
+            echo "::endgroup::"
           done
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          echo "failed_stations=$failed_stations" >> "$GITHUB_OUTPUT"
 
       - name: Commit a new observation
         run: |
@@ -58,6 +64,8 @@ jobs:
 
       - name: Report station collection failures
         if: steps.collect.outputs.failed == '1'
+        env:
+          FAILED_STATIONS: ${{ steps.collect.outputs.failed_stations }}
         run: |
-          echo "At least one Weathercloud station could not be collected." >&2
+          echo "Weathercloud collection failed for: $FAILED_STATIONS. See the collection step above." >&2
           exit 1

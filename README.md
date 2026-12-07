@@ -40,6 +40,8 @@ uv run plot-rainfall
 
 The GitHub Actions workflow in `.github/workflows/collect-weathercloud.yml` collects both stations every 10 minutes and commits new readings to the default branch. Run `uv run plot-rainfall --station-id d7139585049` to generate local PNG charts for Wolfsbach 28. The IDs are public identifiers; no API password or GitHub secret is needed. Repository Actions settings must allow workflows to write contents.
 
+Weathercloud can omit individual sensor readings. The collector stores those measurements as JSON `null`, logs a warning, and keeps any values that are available. The dashboard shows unavailable readings and excludes missing rain values from totals rather than treating them as zero. Network failures, invalid responses, and invalid numeric readings still fail collection; the workflow identifies the affected station and saves successful readings from the other station. Check the station groups in **Collect the latest observation from each station** for the underlying error.
+
 This uses Weathercloud's unofficial, reverse-engineered API, which may change. Its historical graph endpoint is listed as experimental, so the collector adds readings going forward and does not backfill missing months. GitHub scheduled workflows can start late during periods of high load and only run from the default branch. The API's rain field is the cumulative total for the station's local day; both configured stations use `Europe/Vienna`.
 
 ## GitHub Pages dashboard

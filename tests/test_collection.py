@@ -1,0 +1,132 @@
+"""Regression checks for missing Weathercloud sensor readings."""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from weathercloud.build_dashboard import build_html, latest_summary, make_temperature_chart
+from weathercloud.plot_rainfall import load_daily_rainfall
+from weathercloud.update_rainfall import fetch_current_observation, main
+
+
+class CollectionTests(unittest.TestCase):
+    def collect(self, data_dir: Path, station_id: str, payload: dict) -> tuple[str, str]:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        argv = [
+            "update-rainfall", "--station-id", f"d{station_id}",
+            "--output-dir", str(data_dir / "weathercloud-observations"),
+        ]
+        with (
+            patch("sys.argv", argv),
+            patch("weathercloud.update_rainfall.urlopen", return_value=io.BytesIO(json.dumps(payload).encode())),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            main()
+        return stdout.getvalue(), stderr.getvalue()
+
+    def test_partial_reading_keeps_temperature_without_inventing_rain(self):
+        payload = {"epoch": 1796633472, "temp": -4.5}
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary)
+            stdout, stderr = self.collect(data_dir, "7139585049", payload)
+            path = data_dir / "weathercloud-observations/7139585049/2026-12.jsonl"
+            record = json.loads(path.read_text())
+            self.assertEqual(record["temperature_c"], -4.5)
+            self.assertIsNone(record["rain_today_mm"])
+            self.assertIsNone(record["rain_rate_mm_h"])
+            self.assertEqual(datetime.fromisoformat(record["timestamp"]).utcoffset().total_seconds(), 3600)
+            self.assertEqual(load_daily_rainfall(data_dir, "7139585049"), {})
+            self.assertIn("rain unavailable", stdout)
+            self.assertIn("d7139585049", stderr)
+            self.assertIn("daily rainfall", stderr)
+
+    def test_real_zero_rain_stays_zero_and_duplicate_updates_are_skipped(self):
+        payload = {"epoch": 1796633655, "temp": -2.9, "rain": 0, "rainrate": 0}
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary)
+            self.collect(data_dir, "7978634673", payload)
+            stdout, stderr = self.collect(data_dir, "7978634673", payload)
+            path = data_dir / "weathercloud-observations/7978634673/2026-12.jsonl"
+            rows = path.read_text().splitlines()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(json.loads(rows[0])["rain_today_mm"], 0.0)
+            self.assertEqual(list(load_daily_rainfall(data_dir).values()), [0.0])
+            self.assertIn("No new reading", stdout)
+            self.assertEqual(stderr, "")
+
+    def test_wolfsbach_response_without_rain_or_temperature_builds_dashboard(self):
+        # Weathercloud's observed response contains only pressure and wind direction.
+        payload = {"epoch": 1796633472, "bar": 1031.4, "wdir": 268, "wdiravg": 268}
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data"
+            self.collect(data_dir, "7978634673", {"epoch": 1796633655, "temp": -2.9, "rain": 0})
+            stdout, stderr = self.collect(data_dir, "7139585049", payload)
+            page = build_html(data_dir, Path(temporary) / "site").read_text()
+            self.assertIn("Wolfsbach 28", page)
+            self.assertIn("temperature unavailable", page)
+            self.assertIn("rain unavailable", page)
+            self.assertIn("rain unavailable", stdout)
+            self.assertIn("temperature, daily rainfall, rain rate", stderr)
+
+    def test_invalid_rain_values_still_fail(self):
+        for rain in [-1, "invalid", float("nan"), float("inf")]:
+            with self.subTest(rain=rain):
+                payload = json.dumps({"epoch": 1796633472, "rain": rain}).encode()
+                with patch("weathercloud.update_rainfall.urlopen", return_value=io.BytesIO(payload)):
+                    with self.assertRaises(RuntimeError):
+                        fetch_current_observation("7139585049")
+
+    def test_http_failure_still_exits_with_station_error(self):
+        error = HTTPError("https://app.weathercloud.net/device/values", 503, "Unavailable", {}, None)
+        stderr = io.StringIO()
+        with (
+            patch("sys.argv", ["update-rainfall", "--station-id", "d7139585049"]),
+            patch("weathercloud.update_rainfall.urlopen", side_effect=error),
+            redirect_stderr(stderr),
+        ):
+            with self.assertRaises(SystemExit) as failure:
+                main()
+        self.assertEqual(failure.exception.code, 1)
+        self.assertIn("Station d7139585049", stderr.getvalue())
+        self.assertIn("503", stderr.getvalue())
+
+    def test_invalid_response_and_missing_update_time_still_fail(self):
+        for payload in [b"<html>Unavailable</html>", b"[]", b"{}"]:
+            with self.subTest(payload=payload):
+                with patch("weathercloud.update_rainfall.urlopen", return_value=io.BytesIO(payload)):
+                    with self.assertRaises(RuntimeError):
+                        fetch_current_observation("7139585049")
+
+    def test_missing_temperature_hour_breaks_line_instead_of_joining_values(self):
+        observations = [
+            {"timestamp": "2026-12-07T08:00:00+01:00", "temperature_c": 2.0},
+            {"timestamp": "2026-12-07T09:00:00+01:00", "temperature_c": None},
+            {"timestamp": "2026-12-07T10:00:00+01:00", "temperature_c": 4.0},
+        ]
+        figure = make_temperature_chart({"7139585049": observations})
+        self.assertEqual(list(figure.data[0].y), [2.0, None, 4.0])
+        self.assertFalse(figure.data[0].connectgaps)
+
+    def test_summary_displays_missing_rain_without_losing_available_temperature(self):
+        record = {
+            "timestamp": "2026-12-07T09:00:00+01:00",
+            "temperature_c": -4.5,
+            "rain_today_mm": None,
+        }
+        summary = latest_summary("Wolfsbach 28", [record])
+        self.assertIn("-4.5 °C", summary)
+        self.assertIn("rain unavailable", summary)
+        self.assertNotIn("0.0 mm", summary)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -61,7 +61,7 @@ def fetch_current_observation(station_id: str) -> dict[str, object]:
         raise RuntimeError("Weathercloud response has no valid update time") from exc
 
     rain_today_mm = optional_number(payload, "rain")
-    if rain_today_mm is None or rain_today_mm < 0:
+    if rain_today_mm is not None and rain_today_mm < 0:
         raise RuntimeError("Weathercloud response has no valid daily rain value")
 
     return {
@@ -145,14 +145,31 @@ def main() -> None:
         output = args.output_dir / station_id / f"{local_time:%Y-%m}.jsonl"
         added = append_observation(output, observation, timezone, station_id)
     except (OSError, RuntimeError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: Station d{station_id}: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+
+    missing = [
+        label
+        for field, label in (
+            ("temperature_c", "temperature"),
+            ("rain_today_mm", "daily rainfall"),
+            ("rain_rate_mm_h", "rain rate"),
+        )
+        if observation[field] is None
+    ]
+    if missing:
+        print(
+            f"Warning: Station d{station_id}: Weathercloud did not report {', '.join(missing)}.",
+            file=sys.stderr,
+        )
 
     if added:
         temperature = observation["temperature_c"]
-        temperature_text = "unavailable" if temperature is None else f"{float(temperature):g} °C"
+        temperature_text = "temperature unavailable" if temperature is None else f"{float(temperature):g} °C"
+        rain = observation["rain_today_mm"]
+        rain_text = "rain unavailable" if rain is None else f"{float(rain):g} mm rain today"
         print(
-            f"Recorded {temperature_text}, {float(observation['rain_today_mm']):g} mm rain today "
+            f"Recorded {temperature_text}, {rain_text} "
             f"at {local_time:%Y-%m-%d %H:%M:%S %Z} in {output}"
         )
     else:
