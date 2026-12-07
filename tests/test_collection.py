@@ -63,6 +63,63 @@ class CollectionTests(unittest.TestCase):
             self.assertIn("No new reading", stdout)
             self.assertEqual(stderr, "")
 
+    def test_recovered_values_replace_nulls_without_duplicate_epochs_or_changing_other_rows(self):
+        epoch = 1796633472
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary)
+            self.collect(data_dir, "7139585049", {"epoch": epoch})
+            self.collect(data_dir, "7139585049", {"epoch": epoch + 600, "temp": -3.0, "rain": 4.0})
+            path = data_dir / "weathercloud-observations/7139585049/2026-12.jsonl"
+            other_row = path.read_text().splitlines(keepends=True)[1]
+
+            stdout, stderr = self.collect(
+                data_dir, "7139585049", {"epoch": epoch, "temp": -4.5, "rain": 3.0, "rainrate": 0},
+            )
+
+            rows = path.read_text().splitlines(keepends=True)
+            self.assertEqual(len(rows), 2)
+            recovered = json.loads(rows[0])
+            self.assertEqual(recovered["epoch"], epoch)
+            self.assertEqual(recovered["temperature_c"], -4.5)
+            self.assertEqual(recovered["rain_today_mm"], 3.0)
+            self.assertEqual(recovered["rain_rate_mm_h"], 0.0)
+            self.assertEqual(rows[1], other_row)
+            self.assertNotIn("No new reading", stdout)
+            self.assertEqual(stderr, "")
+
+    def test_recovery_keeps_known_zero_values_and_later_missing_readings_do_not_erase_them(self):
+        epoch = 1796633472
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary)
+            self.collect(data_dir, "7139585049", {"epoch": epoch, "temp": 0, "rain": 0})
+            self.collect(data_dir, "7139585049", {"epoch": epoch, "temp": 9, "rain": 5, "rainrate": 0})
+            path = data_dir / "weathercloud-observations/7139585049/2026-12.jsonl"
+            record = json.loads(path.read_text())
+            self.assertEqual(record["temperature_c"], 0.0)
+            self.assertEqual(record["rain_today_mm"], 0.0)
+            self.assertEqual(record["rain_rate_mm_h"], 0.0)
+
+            saved = path.read_bytes()
+            stdout, _stderr = self.collect(data_dir, "7139585049", {"epoch": epoch})
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertIn("No new reading", stdout)
+
+    def test_failed_recovery_preserves_original_archive_and_removes_temporary_file(self):
+        epoch = 1796633472
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary)
+            self.collect(data_dir, "7139585049", {"epoch": epoch})
+            path = data_dir / "weathercloud-observations/7139585049/2026-12.jsonl"
+            original = path.read_bytes()
+
+            with patch("weathercloud.update_rainfall.os.replace", side_effect=OSError("Replacement failed")):
+                with self.assertRaises(SystemExit) as failure:
+                    self.collect(data_dir, "7139585049", {"epoch": epoch, "temp": -4.5, "rain": 3.0})
+
+            self.assertEqual(failure.exception.code, 1)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_wolfsbach_response_without_rain_or_temperature_builds_dashboard(self):
         # Weathercloud's observed response contains only pressure and wind direction.
         payload = {"epoch": 1796633472, "bar": 1031.4, "wdir": 268, "wdiravg": 268}

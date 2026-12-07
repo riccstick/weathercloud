@@ -10,6 +10,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -72,10 +73,26 @@ def fetch_current_observation(station_id: str) -> dict[str, object]:
     }
 
 
+def replace_observations(output: Path, lines: list[str]) -> None:
+    """Replace an observation file atomically, preserving it if the write fails."""
+    temporary_path: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", dir=output.parent,
+            prefix=f".{output.name}.", suffix=".tmp", delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            temporary_file.writelines(lines)
+        os.replace(temporary_path, output)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
 def append_observation(
     output: Path, observation: dict[str, object], timezone: ZoneInfo, station_id: str
 ) -> bool:
-    """Append a new API update, skipping an epoch that is already stored."""
+    """Append an update or fill missing sensor values for an existing epoch."""
     epoch = int(observation["epoch"])
     observed_at = datetime.fromtimestamp(epoch, timezone)
     record = {
@@ -90,15 +107,29 @@ def append_observation(
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists():
         with output.open("r", encoding="utf-8") as jsonl_file:
-            for line_number, line in enumerate(jsonl_file, start=1):
-                if not line.strip():
-                    continue
-                try:
-                    previous = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    raise ValueError(f"Invalid JSON in {output} at line {line_number}") from exc
-                if str(previous.get("epoch")) == str(epoch):
+            lines = jsonl_file.readlines()
+        for line_index, line in enumerate(lines):
+            if not line.strip():
+                continue
+            line_number = line_index + 1
+            try:
+                previous = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JSON in {output} at line {line_number}") from exc
+            if not isinstance(previous, dict):
+                raise ValueError(f"Expected an observation object in {output} at line {line_number}")
+            if str(previous.get("epoch")) == str(epoch):
+                recovered = {
+                    field: record[field]
+                    for field in ("temperature_c", "rain_today_mm", "rain_rate_mm_h")
+                    if previous.get(field) is None and record[field] is not None
+                }
+                if not recovered:
                     return False
+                previous.update(recovered)
+                lines[line_index] = json.dumps(previous, separators=(",", ":"), allow_nan=False) + "\n"
+                replace_observations(output, lines)
+                return True
 
     with output.open("a", encoding="utf-8", newline="") as jsonl_file:
         jsonl_file.write(json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")
