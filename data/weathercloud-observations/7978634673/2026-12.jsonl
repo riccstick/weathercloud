@@ -62,3 +62,4 @@
 {"station_id":"7978634673","epoch":1798058775,"timestamp":"2026-12-23T21:46:15+01:00","temperature_c":3.7,"rain_today_mm":0.0,"rain_rate_mm_h":0.0}
 {"station_id":"7978634673","epoch":1798074975,"timestamp":"2026-12-24T02:16:15+01:00","temperature_c":1.6,"rain_today_mm":0.0,"rain_rate_mm_h":0.0}
 {"station_id":"7978634673","epoch":1798097772,"timestamp":"2026-12-24T08:36:12+01:00","temperature_c":3.3,"rain_today_mm":1.2,"rain_rate_mm_h":0.0}
+{"station_id":"7978634673","epoch":1798124772,"timestamp":"2026-12-24T16:06:12+01:00","temperature_c":5.8,"rain_today_mm":1.5,"rain_rate_mm_h":0.0}
