@@ -47,12 +47,16 @@ This uses Weathercloud's unofficial, reverse-engineered API, which may change. I
 
 ## GitHub Pages dashboard
 
-The dashboard generator uses Plotly to produce interactive charts in a static HTML page. It includes annual totals, month and day comparisons, a monthly heatmap, and temperature history. Plotly lets visitors hover, zoom, and show or hide years; the existing Matplotlib command remains available for local PNG plots.
+The Langau dashboard combines outdoor temperature from the CSV column `Temperatur (°C)` with the station's JSONL readings. Choose a month to compare hourly profiles across years, or a year to view daily ranges and the temperature calendar. Each daily mean weights the 24 local clock hours equally. Monthly averages and hourly profiles require at least 20 days with a reading in every clock hour. Frost days (below 0 °C) and hot days (at least 30 °C) also require all 24 hours. Observed extremes include sparse days.
+
+The seven-day coverage indicator counts ten-minute intervals with a temperature or rain reading during the previous seven complete days in Vienna. Below 90% coverage, the dashboard warns about missed extremes and rainfall. Cumulative rainfall includes only observed daily maxima. A gap breaks the line and the sum resumes with the next observed day. Missing dates also break dry streaks.
 
 Generate the page locally with:
 
 ```sh
 uv run build-rainfall-dashboard --data-dir data --output-dir site
 ```
+
+Open `site/index.html` locally. Keep `site/plotly.min.js` alongside it for interactive charts.
 
 The `Build and publish weather dashboard` workflow deploys once a day at 01:17 UTC. New Weathercloud readings continue to be collected every 10 minutes, then appear in the dashboard after its daily rebuild. Dashboard code and dependency changes deploy on push, and the workflow can be run manually from the Actions page. To enable Pages, open **Settings → Pages → Build and deployment** and set **Source** to **GitHub Actions**. The deployed URL is shown on the workflow's deployment environment in GitHub.

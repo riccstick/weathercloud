@@ -5,13 +5,19 @@ from __future__ import annotations
 import argparse
 import calendar
 import json
-import math
-from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
+from html import escape
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import plotly.graph_objects as go
-from plotly.colors import qualitative
+from plotly.offline import get_plotlyjs
+
+from weathercloud.dashboard_charts import (
+    COLORS, chart, hourly_history, monthly_temperature, rainfall_by_day,
+    seasonal_range, temperature_calendar, typical_day,
+)
+from weathercloud.temperature import MIN_PROFILE_DAYS, load_temperatures, monthly_profiles, recent_coverage
 
 from weathercloud.plot_rainfall import (
     PRIMARY_STATION_ID,
@@ -21,7 +27,7 @@ from weathercloud.plot_rainfall import (
 )
 
 
-PLOTLY_JS = "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@4.1.1/plotly.min.js"
+ASSETS = Path(__file__).parent
 OBSERVATIONS_DIR = "weathercloud-observations"
 STATIONS = {
     PRIMARY_STATION_ID: "Langau 124",
@@ -53,27 +59,8 @@ def load_observations(data_dir: Path, station_id: str) -> list[dict[str, object]
     return observations
 
 
-def base_figure(title: str, height: int = 420) -> go.Figure:
-    figure = go.Figure()
-    figure.update_layout(
-        title={"text": title, "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
-        height=height,
-        margin={"l": 58, "r": 24, "t": 64, "b": 54},
-        font={"family": "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", "size": 13},
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        hovermode="x unified",
-        legend={"title": {"text": "Year"}, "orientation": "h", "y": -0.24},
-        colorway=qualitative.Plotly,
-    )
-    figure.update_xaxes(showgrid=False, zeroline=False)
-    figure.update_yaxes(showgrid=True, gridcolor="#e5e9ef", zeroline=False)
-    return figure
-
-
 def make_yearly_chart(monthly_by_station: dict[str, dict]) -> go.Figure:
-    figure = base_figure("Annual rainfall", 360)
+    figure = chart()
     for station_id, monthly in monthly_by_station.items():
         yearly = summarize_yearly_rainfall(monthly)
         years = sorted(yearly)
@@ -84,11 +71,12 @@ def make_yearly_chart(monthly_by_station: dict[str, dict]) -> go.Figure:
             y=[yearly[year].total_mm for year in years],
             name=STATIONS[station_id],
             legendgroup=station_id,
-            marker_color=qualitative.Plotly[list(STATIONS).index(station_id) % len(qualitative.Plotly)],
+            marker_color="#2379a1",
             text=[f"{yearly[year].total_mm:.1f}" for year in years],
-            textposition="outside",
+            textposition="outside", cliponaxis=False,
             customdata=[
-                [yearly[year].months_with_readings, yearly[year].missing_days]
+                [yearly[year].months_with_readings, 365 + calendar.isleap(year)
+                 - sum(m.days_with_readings for (y, _), m in monthly.items() if y == year)]
                 for year in years
             ],
             hovertemplate=(
@@ -100,14 +88,14 @@ def make_yearly_chart(monthly_by_station: dict[str, dict]) -> go.Figure:
         )
     figure.update_layout(showlegend=False, hovermode="closest")
     figure.update_yaxes(title_text="Rainfall (mm)", rangemode="tozero")
-    figure.update_xaxes(title_text="Year")
+    figure.update_xaxes(type="category")
     return figure
 
 
 def make_monthly_overlay(monthly_by_station: dict[str, dict]) -> go.Figure:
     years = sorted({year for monthly in monthly_by_station.values() for year, _month in monthly})
     month_numbers = list(range(1, 13))
-    figure = base_figure("Monthly rainfall by year")
+    figure = chart()
     for monthly in monthly_by_station.values():
         for year_index, year in enumerate(years):
             values = [monthly[(year, month)].total_mm if (year, month) in monthly else None for month in month_numbers]
@@ -131,7 +119,7 @@ def make_monthly_overlay(monthly_by_station: dict[str, dict]) -> go.Figure:
                     legendgroup=str(year),
                     line={
                         "width": 2,
-                        "color": qualitative.Plotly[year_index % len(qualitative.Plotly)],
+                        "color": COLORS[year_index % len(COLORS)],
                     },
                     marker={"size": 7, "symbol": point_symbols},
                     connectgaps=False,
@@ -144,52 +132,12 @@ def make_monthly_overlay(monthly_by_station: dict[str, dict]) -> go.Figure:
             )
     figure.update_layout(hovermode="x unified")
     figure.update_yaxes(title_text="Rainfall (mm)", rangemode="tozero")
-    figure.update_xaxes(title_text="Month")
+    figure.update_xaxes(type="category")
     return figure
 
 
 def make_daily_overlay(daily_by_station: dict[str, dict]) -> go.Figure:
-    values_by_station: dict[str, dict[int, dict[int, float]]] = {}
-    for station_id, daily_rainfall in daily_by_station.items():
-        values_by_year: dict[int, dict[int, float]] = defaultdict(dict)
-        for observation_date, rain_mm in daily_rainfall.items():
-            day_of_year = observation_date.timetuple().tm_yday
-            if not calendar.isleap(observation_date.year) and observation_date.month > 2:
-                day_of_year += 1
-            values_by_year[observation_date.year][day_of_year] = rain_mm
-        values_by_station[station_id] = values_by_year
-    day_indexes = list(range(1, 367))
-    month_starts = [datetime(2000, month, 1).timetuple().tm_yday for month in range(1, 13)]
-    figure = base_figure("Daily rainfall by year")
-    years = sorted({year for values in values_by_station.values() for year in values})
-    for values_by_year in values_by_station.values():
-        for year_index, year in enumerate(years):
-            by_day = values_by_year.get(year, {})
-            figure.add_trace(
-                go.Scatter(
-                    x=day_indexes,
-                    y=[by_day.get(day) for day in day_indexes],
-                    customdata=[year] * len(day_indexes),
-                    mode="lines",
-                    name=str(year),
-                    legendgroup=str(year),
-                    connectgaps=False,
-                    line={
-                        "width": 1.5,
-                        "color": qualitative.Plotly[year_index % len(qualitative.Plotly)],
-                    },
-                    hovertemplate="Day %{x}: %{y:.1f} mm<extra>%{fullData.name}</extra>",
-                )
-            )
-    figure.update_yaxes(title_text="Daily rainfall (mm)", rangemode="tozero")
-    figure.update_xaxes(
-        title_text="Day of year",
-        range=[1, 366],
-        tickmode="array",
-        tickvals=month_starts,
-        ticktext=[calendar.month_abbr[month] for month in range(1, 13)],
-    )
-    return figure
+    return rainfall_by_day(daily_by_station.get(PRIMARY_STATION_ID, {}))
 
 
 def make_heatmap(monthly_by_station: dict[str, dict]) -> go.Figure:
@@ -207,7 +155,8 @@ def make_heatmap(monthly_by_station: dict[str, dict]) -> go.Figure:
             ])
         totals.extend(monthly.values())
     maximum = max((total.total_mm for total in totals), default=1.0) or 1.0
-    figure = go.Figure(
+    figure = chart()
+    figure.add_trace(
         go.Heatmap(
             x=[calendar.month_abbr[month] for month in months],
             y=row_names,
@@ -215,59 +164,20 @@ def make_heatmap(monthly_by_station: dict[str, dict]) -> go.Figure:
             zmin=0,
             zmax=maximum,
             colorscale="Blues",
-            colorbar={"title": {"text": "mm"}},
+            colorbar=dict(orientation="h", thickness=9, len=.6, y=-.12, ticksuffix=" mm"),
+            xgap=2, ygap=2,
             hoverongaps=False,
             hovertemplate="%{y} · %{x}: %{z:.1f} mm<extra></extra>",
         )
     )
-    figure.update_layout(
-        title={"text": "Monthly rainfall heatmap", "x": 0.02, "xanchor": "left"},
-        template="plotly_white",
-        height=max(360, 38 * len(row_names) + 130),
-        margin={"l": 58, "r": 24, "t": 64, "b": 54},
-        font={"family": "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", "size": 13},
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-    )
-    figure.update_xaxes(side="top")
-    figure.update_yaxes(autorange="reversed")
+    figure.update_layout(hovermode="closest")
+    figure.update_xaxes(side="top", type="category")
+    figure.update_yaxes(autorange="reversed", type="category", showgrid=False)
     return figure
 
 
 def make_temperature_chart(observations_by_station: dict[str, list[dict[str, object]]]) -> go.Figure:
-    figure = base_figure("Temperature history")
-    for station_index, (station_id, observations) in enumerate(observations_by_station.items()):
-        hourly: dict[datetime, list[float]] = defaultdict(list)
-        for record in observations:
-            timestamp = datetime.fromisoformat(str(record["timestamp"]))
-            hour = timestamp.replace(minute=0, second=0, microsecond=0)
-            hourly.setdefault(hour, [])
-            raw_temperature = record.get("temperature_c")
-            if raw_temperature is None:
-                continue
-            temperature = float(raw_temperature)
-            if not math.isfinite(temperature):
-                continue
-            hourly[hour].append(temperature)
-
-        buckets = sorted(hourly)
-        if not buckets:
-            continue
-        figure.add_trace(
-            go.Scatter(
-                x=[bucket.isoformat() for bucket in buckets],
-                y=[sum(hourly[bucket]) / len(hourly[bucket]) if hourly[bucket] else None for bucket in buckets],
-                mode="lines",
-                connectgaps=False,
-                name=STATIONS[station_id],
-                line={"color": qualitative.Plotly[station_index % len(qualitative.Plotly)], "width": 2},
-                hovertemplate="%{x}<br>%{y:.1f} °C<extra>%{fullData.name}</extra>",
-            )
-        )
-    figure.update_layout(showlegend=False, hovermode="x")
-    figure.update_yaxes(title_text="Temperature (°C)")
-    figure.update_xaxes(title_text="Local time", type="date")
-    return figure
+    return hourly_history(observations_by_station.get(PRIMARY_STATION_ID, []))
 
 
 def latest_summary(station_name: str, observations: list[dict[str, object]]) -> str:
@@ -278,88 +188,209 @@ def latest_summary(station_name: str, observations: list[dict[str, object]]) -> 
     temperature = latest.get("temperature_c")
     temperature_text = "temperature unavailable" if temperature is None else f"{float(temperature):.1f} °C"
     rain = latest.get("rain_today_mm")
-    rain_text = "rain unavailable" if rain is None else f"{float(rain):.1f} mm rain today"
+    rain_text = "rain unavailable" if rain is None else f"{float(rain):.1f} mm rain that day"
     return (
         f"{station_name} · latest update {timestamp:%d %b %Y, %H:%M %Z} · "
         f"{temperature_text} · {rain_text}"
     )
 
 
+def records_table(days, daily, years):
+    rows = []
+    for year in reversed(years):
+        temps = {day: item for day, item in days.items() if day.year == year}
+        rain = {day: value for day, value in daily.items() if day.year == year}
+        full = [d for d in temps.values() if len(d.hours) == 24]
+        hot = sum(d.high >= 30 for d in full)
+        frost = sum(d.low < 0 for d in full)
+        high = max(temps, key=lambda d: temps[d].high, default=None)
+        low = min(temps, key=lambda d: temps[d].low, default=None)
+        wet = max(rain, key=rain.get, default=None)
+        longest = streak = 0
+        previous = None
+        for day in sorted(rain):
+            if previous is None or day - previous != timedelta(days=1) or rain[day] > 0:
+                streak = 0
+            if rain[day] == 0:
+                streak += 1
+            longest = max(longest, streak)
+            previous = day
+        cells = [
+            f"{temps[high].high:.1f}° · {high:%d %b}" if high else "—",
+            f"{temps[low].low:.1f}° · {low:%d %b}" if low else "—",
+            str(frost) if full else "—", str(hot) if full else "—", str(len(full)),
+            f"{rain[wet]:.1f} mm · {wet:%d %b}" if wet else "—",
+            str(longest) if rain else "—", f"{len(rain)} / {365 + calendar.isleap(year)}",
+        ]
+        rows.append(f'<tr><th scope="row">{year}</th>' + ''.join(f"<td>{c}</td>" for c in cells) + "</tr>")
+    return "".join(rows)
+
+
+def metric(label, value, note, warning=False):
+    style = ' class="low"' if warning else ''
+    return f'<div><dt>{label}</dt><dd{style}>{value}</dd><small>{note}</small></div>'
+
+
 def build_html(data_dir: Path, output_dir: Path) -> Path:
-    daily_by_station = {}
-    for station_id in STATIONS:
-        try:
-            daily_by_station[station_id] = load_daily_rainfall(data_dir, station_id)
-        except FileNotFoundError:
-            daily_by_station[station_id] = {}
-    monthly_by_station = {
-        station_id: summarize_monthly_rainfall(daily_rainfall)
-        for station_id, daily_rainfall in daily_by_station.items()
-    }
-    observations_by_station = {
-        station_id: load_observations(data_dir, station_id)
-        for station_id in STATIONS
-    }
-
-    charts = [
-        ("annual-rainfall", "Annual rainfall", make_yearly_chart(monthly_by_station)),
-        ("monthly-overlay", "Compare monthly rainfall by year", make_monthly_overlay(monthly_by_station)),
-        ("daily-overlay", "Compare daily rainfall by year", make_daily_overlay(daily_by_station)),
-        ("temperature-history", "Temperature history", make_temperature_chart(observations_by_station)),
-        ("monthly-heatmap", "Monthly rainfall heatmap", make_heatmap(monthly_by_station)),
+    station = PRIMARY_STATION_ID
+    observations = load_observations(data_dir, station)
+    try:
+        daily = load_daily_rainfall(data_dir, station)
+    except FileNotFoundError:
+        daily = {}
+    monthly = summarize_monthly_rainfall(daily)
+    days = load_temperatures(data_dir, observations)
+    profiles = monthly_profiles(days)
+    years = sorted({d.year for d in days} | {d.year for d in daily})
+    today = datetime.now(ZoneInfo("Europe/Vienna")).date()
+    recent_end = today - timedelta(days=1)
+    recent_start = today - timedelta(days=7)
+    sampled, expected = recent_coverage(observations, today)
+    coverage = sampled / expected
+    last = observations[-1] if observations else {}
+    last_date = datetime.fromisoformat(last["timestamp"]).date() if last else None
+    latest = latest_summary(STATIONS[station], observations)
+    month = monthly.get((today.year, today.month))
+    recent = [item for day, item in days.items() if recent_start <= day < today]
+    cards = [
+        metric("Lowest observed", f"{min(d.low for d in recent):.1f} °C" if recent else "—",
+               f"{recent_start:%d %b} – {recent_end:%d %b}"),
+        metric("Highest observed", f"{max(d.high for d in recent):.1f} °C" if recent else "—",
+               f"{recent_start:%d %b} – {recent_end:%d %b}"),
+        metric(f"{today:%B} rainfall", f"{month.total_mm:.1f} mm" if month else "—",
+               f"{month.days_with_readings if month else 0} of {today.day} days sampled"),
+        metric("7-day API coverage", f"{coverage:.1%}", f"{sampled:,} of {expected:,} ten-minute slots", coverage < .9),
     ]
-    chart_markup: list[str] = []
-    for index, (chart_id, heading, figure) in enumerate(charts):
-        figure.update_layout(autosize=True, height=None)
-        figure_html = figure.to_html(
-            full_html=False,
-            include_plotlyjs=PLOTLY_JS if index == 0 else False,
-            config={"responsive": True, "displaylogo": False},
-            default_height="440px",
-            div_id=chart_id,
-        )
-        chart_markup.append(
-            f'<section aria-labelledby="{chart_id}-heading">'
-            f'<h2 id="{chart_id}-heading">{heading}</h2>{figure_html}</section>'
-        )
+    notices = []
+    if last_date and last_date < recent_end:
+        notices.append(f"Last station reading on {last_date:%d %b %Y}.")
+    if coverage < .9:
+        notices.append("Sparse readings can miss temperature extremes and late rainfall.")
+    charts = {}
 
+    def panel(key, title, note, figures, wide=False, default=None):
+        selector = ""
+        if isinstance(figures, dict):
+            options = "".join(
+                f'<option{" selected" if name == default else ""}>{escape(name)}</option>'
+                for name in figures
+            )
+            selector = f'<select aria-label="{title} period" id="{key}-choice">{options}</select>'
+        else:
+            figures = {"default": figures}
+        charts[key] = {name: json.loads(figure.to_json()) for name, figure in figures.items()}
+        return f"""<article class="{'wide' if wide else ''}">
+        <div class="row"><h3 id="{key}-title">{title}</h3>{selector}</div>
+        <p class="note">{note}</p><div class="plot" id="{key}" aria-labelledby="{key}-title"></div></article>"""
+
+    available = sorted({m for _, m in profiles})
+    preferred = max(available, key=lambda m: (m == today.month, sum(k == m for _, k in profiles)),
+                    default=None)
+    temp_panels = []
+    if available:
+        temp_panels.append(panel(
+            "typical-day", "A typical day by hour",
+            f"Mean outdoor temperature in °C. Each year needs {MIN_PROFILE_DAYS} days with readings in all 24 hours.",
+            {calendar.month_name[m]: typical_day(profiles, years, m) for m in available},
+            wide=True, default=calendar.month_name[preferred],
+        ))
+        temp_panels.append(panel(
+            "monthly-temperature", "Monthly mean temperature",
+            "Each qualifying day has equal weight. Gaps indicate too few qualifying days.",
+            monthly_temperature(profiles, years),
+        ))
+    temp_years = sorted({d.year for d in days}, reverse=True)
+    if temp_years:
+        temp_panels.extend([
+            panel("temperature-calendar", "Daily mean temperature",
+                  "Rows show months, columns show days. Blank cells lack a full day of hourly readings.",
+                  {str(y): temperature_calendar(days, y) for y in temp_years}, wide=not available),
+            panel("daily-range", "Observed daily range",
+                  "Bars span the lowest and highest samples. The mean line needs all 24 hours. Dots mark single values.",
+                  {str(y): seasonal_range(days, y) for y in temp_years}, wide=True),
+        ])
+    if any(item.get("temperature_c") is not None for item in observations):
+        temp_panels.append(panel(
+            "temperature-history", "Hourly station readings",
+            "Hourly means in °C from automatic collection. Missing hours break the line. Drag to zoom and double-click to reset.",
+            make_temperature_chart({station: observations}), wide=True,
+        ))
+    rain_panels = []
+    if daily:
+        rain_panels = [
+            panel("rain-progress", "Rainfall through the year",
+                  "Running sum of observed daily totals in mm. Lines resume after gaps without estimating missing rain. Hover for days sampled.",
+                  rainfall_by_day(daily, cumulative=True), wide=True),
+            panel("annual-rainfall", "Annual rainfall",
+                  "Observed totals in mm. See the table below for days covered in each year.",
+                  make_yearly_chart({station: monthly})),
+            panel("monthly-overlay", "Monthly rainfall",
+                  "Open circles indicate months with missing days. Click a year to hide or show it.",
+                  make_monthly_overlay({station: monthly})),
+            panel("daily-overlay", "Daily rainfall",
+                  "Daily maximum reported totals in mm, aligned by calendar date across leap years.",
+                  make_daily_overlay({station: daily}), wide=True),
+            panel("monthly-heatmap", "Monthly rainfall map",
+                  "Darker blue means more recorded rain. Blank months have no readings.",
+                  make_heatmap({station: monthly}), wide=True),
+        ]
+    payload = json.dumps(charts, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
     page = f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Interactive rainfall and temperature history for Langau 124.">
-  <title>Langau 124 · Rainfall and temperature</title>
-  <style>
-    :root {{ color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #17212b; background: #f4f7fa; }}
-    * {{ box-sizing: border-box; }}
-    body {{ margin: 0; }}
-    main {{ width: min(1120px, calc(100% - 32px)); margin: 0 auto; padding: 30px 0 48px; }}
-    header {{ margin-bottom: 18px; }}
-    h1 {{ margin: 0 0 8px; font-size: clamp(1.65rem, 3vw, 2.25rem); font-weight: 600; letter-spacing: -0.025em; }}
-    .latest {{ margin: 0; color: #44515e; }}
-    section {{ margin-top: 18px; padding: 4px 0 14px; border-bottom: 1px solid #d8e0e8; }}
-    h2 {{ margin: 0; font-size: 1.08rem; font-weight: 600; }}
-    .chart-note {{ color: #52606d; font-size: .92rem; margin: 6px 0 0; }}
-    @media (max-width: 520px) {{ main {{ width: min(100% - 20px, 1120px); padding-top: 20px; }} section {{ margin-top: 12px; }} }}
-  </style>
+  <meta name="description" content="Compare outdoor temperatures, rainfall and weather records at Langau 124.">
+  <title>Langau 124 · Weather history</title>
+  <style>{(ASSETS / "dashboard.css").read_text(encoding="utf-8")}</style>
 </head>
 <body>
+  <header><div>
+    <p class="eyebrow">Langau 124 &nbsp; / &nbsp; Weather station</p>
+    <h1>Rainfall and temperature</h1>
+    <p class="latest">{escape(latest)}</p>
+  </div></header>
+  <nav aria-label="Dashboard sections"><div>
+    <a href="#temperature">Temperature</a><a href="#rain">Rainfall</a>
+    <a href="#records">Records</a><a href="#coverage">Coverage</a>
+  </div></nav>
   <main>
-    <header>
-      <h1>Langau 124 · Rainfall and temperature</h1>
-      {''.join(f'<p class="latest">{latest_summary(STATIONS[station_id], observations)}</p>' for station_id, observations in observations_by_station.items())}
-    </header>
-    <p class="chart-note">Rainfall totals use each day’s highest reported daily total. Gaps mark missing readings; open circles mark partial months. Colors distinguish years in the comparison charts.</p>
-    {''.join(chart_markup)}
+    <dl class="metrics">{''.join(cards)}</dl>
+    <p class="note low">{' '.join(notices)}</p>
+    <section id="temperature"><p class="eyebrow">Outdoor readings · °C</p><h2>Temperature</h2>
+      <div class="grid">{''.join(temp_panels) or '<p>No temperature readings available.</p>'}</div>
+    </section>
+    <section id="rain"><p class="eyebrow">Recorded totals · mm</p><h2>Rainfall</h2>
+      <div class="grid">{''.join(rain_panels) or '<p>No rainfall readings available.</p>'}</div>
+    </section>
+    <section id="records"><p class="eyebrow">Annual overview</p><h2>Records and extremes</h2>
+      <article><p class="note">Frost days fall below 0 °C. Hot days reach 30 °C. Both counts use days sampled in all 24 hours.
+      Highs and lows use all available readings.</p>
+      <div class="table" tabindex="0" role="region" aria-label="Weather records by year">
+      <table><thead><tr><th>Year</th><th>High °C</th><th>Low °C</th><th>Frost days</th><th>Hot days</th><th>Days with 24 h</th>
+      <th>Wettest day</th><th>Longest dry streak</th><th>Days with rain data</th></tr></thead>
+      <tbody>{records_table(days, daily, years)}</tbody></table></div>
+      <p class="note">Dry streaks count consecutive dates with 0 mm recorded. Missing dates end a streak. Partial days can understate rain.</p></article>
+    </section>
+    <footer id="coverage">
+      <strong>Data coverage · Updated {today:%d %b %Y} · Europe/Vienna</strong>
+      <p>Coverage counts ten-minute intervals with a temperature or rain reading during the seven previous calendar days.</p>
+      <details><summary>How the charts work</summary>
+      <p>Outdoor temperatures combine historical exports with automatic station readings. Daily means average the 24 local clock hours.
+      Monthly and hourly comparisons need at least {MIN_PROFILE_DAYS} qualifying days per month.</p>
+      <p>Rainfall totals sum the highest reported cumulative rain per local day. A sampled date can contain just one reading.
+      Years with unequal coverage may appear drier because of missing observations.</p></details>
+    </footer>
   </main>
-</body>
-</html>
-"""
-
+  <noscript>Enable JavaScript for interactive charts.</noscript>
+  <script src="plotly.min.js"></script>
+  <script type="application/json" id="chart-data">{payload}</script>
+  <script>{(ASSETS / "dashboard.js").read_text(encoding="utf-8")}</script>
+</body></html>"""
     output_dir.mkdir(parents=True, exist_ok=True)
     output_file = output_dir / "index.html"
     output_file.write_text(page, encoding="utf-8")
+    (output_dir / "plotly.min.js").write_text(get_plotlyjs(), encoding="utf-8")
     (output_dir / ".nojekyll").touch()
     return output_file
 

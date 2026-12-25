@@ -147,7 +147,7 @@ class CollectionTests(unittest.TestCase):
 
             self.assertIn("Langau 124", page)
             self.assertIn("-2.9 °C", page)
-            self.assertIn("1.5 mm rain today", page)
+            self.assertIn("1.5 mm rain that day", page)
             self.assertEqual(page.count('<p class="latest">'), 1)
             self.assertNotIn("1234567890", page)
 
