@@ -25,7 +25,6 @@ PLOTLY_JS = "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@4.1.1/plotly.min.js
 OBSERVATIONS_DIR = "weathercloud-observations"
 STATIONS = {
     PRIMARY_STATION_ID: "Langau 124",
-    "7139585049": "Wolfsbach 28",
 }
 
 
@@ -65,7 +64,7 @@ def base_figure(title: str, height: int = 420) -> go.Figure:
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         hovermode="x unified",
-        legend={"title": {"text": "Station"}, "orientation": "h", "y": -0.24},
+        legend={"title": {"text": "Year"}, "orientation": "h", "y": -0.24},
         colorway=qualitative.Plotly,
     )
     figure.update_xaxes(showgrid=False, zeroline=False)
@@ -99,7 +98,7 @@ def make_yearly_chart(monthly_by_station: dict[str, dict]) -> go.Figure:
                 "<extra>%{fullData.name}</extra>"
             ),
         )
-    figure.update_layout(barmode="group", hovermode="closest")
+    figure.update_layout(showlegend=False, hovermode="closest")
     figure.update_yaxes(title_text="Rainfall (mm)", rangemode="tozero")
     figure.update_xaxes(title_text="Year")
     return figure
@@ -109,8 +108,7 @@ def make_monthly_overlay(monthly_by_station: dict[str, dict]) -> go.Figure:
     years = sorted({year for monthly in monthly_by_station.values() for year, _month in monthly})
     month_numbers = list(range(1, 13))
     figure = base_figure("Monthly rainfall by year")
-    station_dash = ["solid", "dash", "dot", "dashdot"]
-    for station_index, (station_id, monthly) in enumerate(monthly_by_station.items()):
+    for monthly in monthly_by_station.values():
         for year_index, year in enumerate(years):
             values = [monthly[(year, month)].total_mm if (year, month) in monthly else None for month in month_numbers]
             customdata = [
@@ -129,20 +127,18 @@ def make_monthly_overlay(monthly_by_station: dict[str, dict]) -> go.Figure:
                     y=values,
                     customdata=customdata,
                     mode="lines+markers",
-                    name=STATIONS[station_id],
-                    legendgroup=station_id,
-                    showlegend=year_index == 0,
+                    name=str(year),
+                    legendgroup=str(year),
                     line={
                         "width": 2,
                         "color": qualitative.Plotly[year_index % len(qualitative.Plotly)],
-                        "dash": station_dash[station_index % len(station_dash)],
                     },
                     marker={"size": 7, "symbol": point_symbols},
                     connectgaps=False,
                     hovertemplate=(
                         "%{x}: %{y:.1f} mm"
                         "<br>Days without readings: %{customdata[1]}"
-                        "<extra>%{fullData.name} · %{customdata[0]}</extra>"
+                        "<extra>%{fullData.name}</extra>"
                     ),
                 )
             )
@@ -165,9 +161,8 @@ def make_daily_overlay(daily_by_station: dict[str, dict]) -> go.Figure:
     day_indexes = list(range(1, 367))
     month_starts = [datetime(2000, month, 1).timetuple().tm_yday for month in range(1, 13)]
     figure = base_figure("Daily rainfall by year")
-    station_dash = ["solid", "dash", "dot", "dashdot"]
     years = sorted({year for values in values_by_station.values() for year in values})
-    for station_index, (station_id, values_by_year) in enumerate(values_by_station.items()):
+    for values_by_year in values_by_station.values():
         for year_index, year in enumerate(years):
             by_day = values_by_year.get(year, {})
             figure.add_trace(
@@ -176,16 +171,14 @@ def make_daily_overlay(daily_by_station: dict[str, dict]) -> go.Figure:
                     y=[by_day.get(day) for day in day_indexes],
                     customdata=[year] * len(day_indexes),
                     mode="lines",
-                    name=STATIONS[station_id],
-                    legendgroup=station_id,
-                    showlegend=year_index == 0,
+                    name=str(year),
+                    legendgroup=str(year),
                     connectgaps=False,
                     line={
                         "width": 1.5,
                         "color": qualitative.Plotly[year_index % len(qualitative.Plotly)],
-                        "dash": station_dash[station_index % len(station_dash)],
                     },
-                    hovertemplate="Day %{x}: %{y:.1f} mm<extra>%{fullData.name} · %{customdata}</extra>",
+                    hovertemplate="Day %{x}: %{y:.1f} mm<extra>%{fullData.name}</extra>",
                 )
             )
     figure.update_yaxes(title_text="Daily rainfall (mm)", rangemode="tozero")
@@ -204,10 +197,10 @@ def make_heatmap(monthly_by_station: dict[str, dict]) -> go.Figure:
     row_names: list[str] = []
     values: list[list[float | None]] = []
     totals = []
-    for station_id, monthly in monthly_by_station.items():
+    for monthly in monthly_by_station.values():
         years = sorted({year for year, _month in monthly})
         for year in years:
-            row_names.append(f"{STATIONS[station_id]} · {year}")
+            row_names.append(str(year))
             values.append([
                 monthly[(year, month)].total_mm if (year, month) in monthly else None
                 for month in months
@@ -271,7 +264,7 @@ def make_temperature_chart(observations_by_station: dict[str, list[dict[str, obj
                 hovertemplate="%{x}<br>%{y:.1f} °C<extra>%{fullData.name}</extra>",
             )
         )
-    figure.update_layout(hovermode="x")
+    figure.update_layout(showlegend=False, hovermode="x")
     figure.update_yaxes(title_text="Temperature (°C)")
     figure.update_xaxes(title_text="Local time", type="date")
     return figure
@@ -309,11 +302,11 @@ def build_html(data_dir: Path, output_dir: Path) -> Path:
     }
 
     charts = [
-        ("annual-rainfall", "Annual rainfall by station", make_yearly_chart(monthly_by_station)),
-        ("monthly-overlay", "Compare months and stations", make_monthly_overlay(monthly_by_station)),
-        ("daily-overlay", "Compare daily rainfall and stations", make_daily_overlay(daily_by_station)),
-        ("temperature-history", "Temperature history by station", make_temperature_chart(observations_by_station)),
-        ("monthly-heatmap", "Monthly rainfall by station and year", make_heatmap(monthly_by_station)),
+        ("annual-rainfall", "Annual rainfall", make_yearly_chart(monthly_by_station)),
+        ("monthly-overlay", "Compare monthly rainfall by year", make_monthly_overlay(monthly_by_station)),
+        ("daily-overlay", "Compare daily rainfall by year", make_daily_overlay(daily_by_station)),
+        ("temperature-history", "Temperature history", make_temperature_chart(observations_by_station)),
+        ("monthly-heatmap", "Monthly rainfall heatmap", make_heatmap(monthly_by_station)),
     ]
     chart_markup: list[str] = []
     for index, (chart_id, heading, figure) in enumerate(charts):
@@ -335,8 +328,8 @@ def build_html(data_dir: Path, output_dir: Path) -> Path:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Interactive rainfall and temperature history for two Weathercloud stations.">
-  <title>Weathercloud · Rainfall and temperature</title>
+  <meta name="description" content="Interactive rainfall and temperature history for Langau 124.">
+  <title>Langau 124 · Rainfall and temperature</title>
   <style>
     :root {{ color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #17212b; background: #f4f7fa; }}
     * {{ box-sizing: border-box; }}
@@ -354,10 +347,10 @@ def build_html(data_dir: Path, output_dir: Path) -> Path:
 <body>
   <main>
     <header>
-      <h1>Rainfall and temperature</h1>
+      <h1>Langau 124 · Rainfall and temperature</h1>
       {''.join(f'<p class="latest">{latest_summary(STATIONS[station_id], observations)}</p>' for station_id, observations in observations_by_station.items())}
     </header>
-    <p class="chart-note">Rainfall totals use each day’s highest reported daily total. Gaps mark missing readings; open circles mark partial months. Colors distinguish years and line patterns distinguish stations in the comparison charts. The second station’s history starts with automatic collection.</p>
+    <p class="chart-note">Rainfall totals use each day’s highest reported daily total. Gaps mark missing readings; open circles mark partial months. Colors distinguish years in the comparison charts.</p>
     {''.join(chart_markup)}
   </main>
 </body>

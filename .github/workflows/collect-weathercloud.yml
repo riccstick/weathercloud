@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
-            data/weathercloud-observations
+            data/weathercloud-observations/7978634673
             src/weathercloud
 
       - name: Install uv and Python
@@ -33,39 +33,17 @@ jobs:
       - name: Install project dependencies
         run: uv sync --frozen
 
-      - name: Collect the latest observation from each station
-        id: collect
-        run: |
-          failed=0
-          failed_stations=""
-          for station_id in d7978634673 d7139585049; do
-            echo "::group::Collect station $station_id"
-            if ! uv run --frozen update-rainfall --station-id "$station_id"; then
-              failed=1
-              failed_stations="${failed_stations:+$failed_stations, }$station_id"
-              echo "::error title=Weathercloud collection failed::Station $station_id could not be collected. See the error above."
-            fi
-            echo "::endgroup::"
-          done
-          echo "failed=$failed" >> "$GITHUB_OUTPUT"
-          echo "failed_stations=$failed_stations" >> "$GITHUB_OUTPUT"
+      - name: Collect Langau 124 observation
+        run: uv run --frozen update-rainfall --station-id d7978634673 --timezone Europe/Vienna
 
       - name: Commit a new observation
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/weathercloud-observations/
+          git add data/weathercloud-observations/7978634673/
           if git diff --cached --quiet; then
             echo "No new Weathercloud observation to commit."
             exit 0
           fi
           git commit -m "data: collect Weathercloud observation"
           git push origin HEAD
-
-      - name: Report station collection failures
-        if: steps.collect.outputs.failed == '1'
-        env:
-          FAILED_STATIONS: ${{ steps.collect.outputs.failed_stations }}
-        run: |
-          echo "Weathercloud collection failed for: $FAILED_STATIONS. See the collection step above." >&2
-          exit 1

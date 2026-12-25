@@ -28,23 +28,22 @@ The plot compares calendar-month rainfall across years. For each date, the scrip
 
 ## Update from Weathercloud
 
-The unofficial [weathercloud-js](https://github.com/maxime-mrl/weathercloud-js) project reads the current station values. This project has a matching Python command that records observations as monthly JSON Lines files under `data/weathercloud-observations/<station-id>/`. Each record contains its station ID, local timestamp, temperature, daily rainfall total, and rain rate. The existing CSV exports provide historical rainfall for Langau 124 (`7978634673`); Wolfsbach 28 (`7139585049`) is collected going forward. Both stations use the `Europe/Vienna` timezone.
+The unofficial [weathercloud-js](https://github.com/maxime-mrl/weathercloud-js) project reads the current station values. This project records Langau 124 (`7978634673`) as monthly JSON Lines files under `data/weathercloud-observations/7978634673/`. Each record contains its station ID, local timestamp, temperature, daily rainfall total, and rain rate. The existing CSV exports provide historical rainfall for Langau 124. The station uses the `Europe/Vienna` timezone.
 
 Fetch the latest update manually with your station ID (9–10 digits, optionally prefixed with `d`):
 
 ```sh
 uv run update-rainfall --station-id d7978634673
-uv run update-rainfall --station-id d7139585049
 uv run plot-rainfall
 ```
 
-The GitHub Actions workflow in `.github/workflows/collect-weathercloud.yml` collects both stations every 10 minutes and commits new readings to the default branch. Run `uv run plot-rainfall --station-id d7139585049` to generate local PNG charts for Wolfsbach 28. The IDs are public identifiers; no API password or GitHub secret is needed. Repository Actions settings must allow workflows to write contents.
+The GitHub Actions workflow in `.github/workflows/collect-weathercloud.yml` collects Langau 124 every 10 minutes and commits new readings to the default branch. The station ID is a public identifier; no API password or GitHub secret is needed. Repository Actions settings must allow workflows to write contents.
 
-Weathercloud can omit individual sensor readings. The collector stores those measurements as JSON `null`, logs a warning, and keeps any values that are available. The dashboard shows unavailable readings and excludes missing rain values from totals rather than treating them as zero. Network failures, invalid responses, and invalid numeric readings still fail collection; the workflow identifies the affected station and saves successful readings from the other station. Check the station groups in **Collect the latest observation from each station** for the underlying error.
+Weathercloud can omit individual sensor readings. The collector stores those measurements as JSON `null`, logs a warning, and keeps any values that are available. The dashboard shows unavailable readings and excludes missing rain values from totals rather than treating them as zero. Network failures, invalid responses, and invalid numeric readings still fail collection. Check **Collect Langau 124 observation** for the underlying error.
 
 If a later response provides missing measurements for an already stored update time, the collector fills those fields in the existing record. Known readings, including zero, remain unchanged; repeated responses add no duplicates. Updates replace the JSONL file atomically so a failed write preserves the original archive.
 
-This uses Weathercloud's unofficial, reverse-engineered API, which may change. Its historical graph endpoint is listed as experimental, so the collector adds readings going forward and does not backfill missing months. GitHub scheduled workflows can start late during periods of high load and only run from the default branch. The API's rain field is the cumulative total for the station's local day; both configured stations use `Europe/Vienna`.
+This uses Weathercloud's unofficial, reverse-engineered API, which may change. Its historical graph endpoint is listed as experimental, so the collector adds readings going forward and does not backfill missing months. GitHub scheduled workflows can start late during periods of high load and only run from the default branch. The API's rain field is the cumulative total for the station's local day in `Europe/Vienna`.
 
 ## GitHub Pages dashboard
 
