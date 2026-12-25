@@ -5,10 +5,9 @@ from __future__ import annotations
 import argparse
 import calendar
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
@@ -21,7 +20,8 @@ from weathercloud.temperature import MIN_PROFILE_DAYS, load_temperatures, monthl
 
 from weathercloud.plot_rainfall import (
     PRIMARY_STATION_ID,
-    load_daily_rainfall,
+    STATION_ZONE,
+    load_rainfall_with_coverage,
     summarize_monthly_rainfall,
     summarize_yearly_rainfall,
 )
@@ -59,7 +59,12 @@ def load_observations(data_dir: Path, station_id: str) -> list[dict[str, object]
     return observations
 
 
-def make_yearly_chart(monthly_by_station: dict[str, dict]) -> go.Figure:
+def year_end(year: int, today: date) -> date:
+    return min(today, date(year, 12, 31))
+
+
+def make_yearly_chart(monthly_by_station: dict[str, dict], today: date | None = None) -> go.Figure:
+    today = today or datetime.now(STATION_ZONE).date()
     figure = chart()
     for station_id, monthly in monthly_by_station.items():
         yearly = summarize_yearly_rainfall(monthly)
@@ -75,13 +80,14 @@ def make_yearly_chart(monthly_by_station: dict[str, dict]) -> go.Figure:
             text=[f"{yearly[year].total_mm:.1f}" for year in years],
             textposition="outside", cliponaxis=False,
             customdata=[
-                [yearly[year].months_with_readings, 365 + calendar.isleap(year)
-                 - sum(m.days_with_readings for (y, _), m in monthly.items() if y == year)]
+                [yearly[year].months_with_readings, year_end(year, today).timetuple().tm_yday
+                 - sum(m.days_with_readings for (y, _), m in monthly.items() if y == year),
+                 year_end(year, today).month]
                 for year in years
             ],
             hovertemplate=(
                 "Year %{x}<br>%{y:.1f} mm"
-                "<br>Months with readings: %{customdata[0]}/12"
+                "<br>Months with readings: %{customdata[0]}/%{customdata[2]}"
                 "<br>Days without readings: %{customdata[1]}"
                 "<extra>%{fullData.name}</extra>"
             ),
@@ -92,23 +98,22 @@ def make_yearly_chart(monthly_by_station: dict[str, dict]) -> go.Figure:
     return figure
 
 
-def make_monthly_overlay(monthly_by_station: dict[str, dict]) -> go.Figure:
+def make_monthly_overlay(monthly_by_station: dict[str, dict], today: date | None = None) -> go.Figure:
+    today = today or datetime.now(STATION_ZONE).date()
     years = sorted({year for monthly in monthly_by_station.values() for year, _month in monthly})
     month_numbers = list(range(1, 13))
     figure = chart()
     for monthly in monthly_by_station.values():
         for year_index, year in enumerate(years):
             values = [monthly[(year, month)].total_mm if (year, month) in monthly else None for month in month_numbers]
-            customdata = [
-                [year, monthly[(year, month)].missing_days]
-                if (year, month) in monthly
-                else [year, None]
-                for month in month_numbers
-            ]
-            point_symbols = [
-                "circle-open" if (year, month) in monthly and monthly[(year, month)].missing_days else "circle"
-                for month in month_numbers
-            ]
+            customdata = []
+            for month in month_numbers:
+                total = monthly.get((year, month))
+                missing = total.missing_days if total else None
+                if total and (year, month) == (today.year, today.month):
+                    missing = today.day - total.days_with_readings
+                customdata.append([year, missing])
+            point_symbols = ["circle-open" if missing else "circle" for _, missing in customdata]
             figure.add_trace(
                 go.Scatter(
                     x=[calendar.month_abbr[month] for month in month_numbers],
@@ -195,7 +200,22 @@ def latest_summary(station_name: str, observations: list[dict[str, object]]) -> 
     )
 
 
-def records_table(days, daily, years):
+def longest_dry_streak(rain: dict[date, float], end_of_day: set[date], today: date) -> int | None:
+    longest = None
+    streak = 0
+    previous = None
+    for day in sorted(rain):
+        if day >= today or (rain[day] == 0 and day not in end_of_day):
+            continue
+        if previous is None or day - previous != timedelta(days=1):
+            streak = 0
+        streak = streak + 1 if rain[day] == 0 else 0
+        longest = max(longest or 0, streak)
+        previous = day
+    return longest
+
+
+def records_table(days, daily, years, end_of_day, today):
     rows = []
     for year in reversed(years):
         temps = {day: item for day, item in days.items() if day.year == year}
@@ -206,21 +226,14 @@ def records_table(days, daily, years):
         high = max(temps, key=lambda d: temps[d].high, default=None)
         low = min(temps, key=lambda d: temps[d].low, default=None)
         wet = max(rain, key=rain.get, default=None)
-        longest = streak = 0
-        previous = None
-        for day in sorted(rain):
-            if previous is None or day - previous != timedelta(days=1) or rain[day] > 0:
-                streak = 0
-            if rain[day] == 0:
-                streak += 1
-            longest = max(longest, streak)
-            previous = day
+        longest = longest_dry_streak(rain, end_of_day, today)
         cells = [
             f"{temps[high].high:.1f}° · {high:%d %b}" if high else "—",
             f"{temps[low].low:.1f}° · {low:%d %b}" if low else "—",
             str(frost) if full else "—", str(hot) if full else "—", str(len(full)),
             f"{rain[wet]:.1f} mm · {wet:%d %b}" if wet else "—",
-            str(longest) if rain else "—", f"{len(rain)} / {365 + calendar.isleap(year)}",
+            str(longest) if longest is not None else "—",
+            f"{len(rain)} / {year_end(year, today).timetuple().tm_yday}",
         ]
         rows.append(f'<tr><th scope="row">{year}</th>' + ''.join(f"<td>{c}</td>" for c in cells) + "</tr>")
     return "".join(rows)
@@ -231,22 +244,24 @@ def metric(label, value, note, warning=False):
     return f'<div><dt>{label}</dt><dd{style}>{value}</dd><small>{note}</small></div>'
 
 
-def build_html(data_dir: Path, output_dir: Path) -> Path:
+def build_html(data_dir: Path, output_dir: Path, *, today: date | None = None) -> Path:
+    today = today or datetime.now(STATION_ZONE).date()
     station = PRIMARY_STATION_ID
-    observations = load_observations(data_dir, station)
+    cutoff = datetime.combine(today + timedelta(days=1), datetime.min.time(), STATION_ZONE).timestamp()
+    observations = [
+        row for row in load_observations(data_dir, station) if int(row["epoch"]) < cutoff
+    ]
     try:
-        daily = load_daily_rainfall(data_dir, station)
+        daily, end_of_day = load_rainfall_with_coverage(data_dir, station)
     except FileNotFoundError:
-        daily = {}
+        daily, end_of_day = {}, set()
+    daily = {day: total for day, total in daily.items() if day <= today}
     monthly = summarize_monthly_rainfall(daily)
-    days = load_temperatures(data_dir, observations)
+    days = {day: temp for day, temp in load_temperatures(data_dir, observations).items() if day <= today}
     profiles = monthly_profiles(days)
     years = sorted({d.year for d in days} | {d.year for d in daily})
-    today = datetime.now(ZoneInfo("Europe/Vienna")).date()
     recent_end = today - timedelta(days=1)
     recent_start = today - timedelta(days=7)
-    sampled, expected = recent_coverage(observations, today)
-    coverage = sampled / expected
     last = observations[-1] if observations else {}
     last_date = datetime.fromisoformat(last["timestamp"]).date() if last else None
     latest = latest_summary(STATIONS[station], observations)
@@ -259,13 +274,20 @@ def build_html(data_dir: Path, output_dir: Path) -> Path:
                f"{recent_start:%d %b} – {recent_end:%d %b}"),
         metric(f"{today:%B} rainfall", f"{month.total_mm:.1f} mm" if month else "—",
                f"{month.days_with_readings if month else 0} of {today.day} days sampled"),
-        metric("7-day API coverage", f"{coverage:.1%}", f"{sampled:,} of {expected:,} ten-minute slots", coverage < .9),
     ]
     notices = []
     if last_date and last_date < recent_end:
         notices.append(f"Last station reading on {last_date:%d %b %Y}.")
-    if coverage < .9:
-        notices.append("Sparse readings can miss temperature extremes and late rainfall.")
+    for field, label, warning in (
+        ("temperature_c", "Temperature", "Sparse temperature readings can miss extremes."),
+        ("rain_today_mm", "Rain", "Sparse rain readings can miss late rainfall."),
+    ):
+        sampled, expected = recent_coverage(observations, today, field)
+        coverage = sampled / expected
+        cards.append(metric(f"{label} coverage", f"{coverage:.1%}",
+                            f"{sampled:,} of {expected:,} slots in 7 days", coverage < .9))
+        if coverage < .9:
+            notices.append(warning)
     charts = {}
 
     def panel(key, title, note, figures, wide=False, default=None):
@@ -323,10 +345,10 @@ def build_html(data_dir: Path, output_dir: Path) -> Path:
                   rainfall_by_day(daily, cumulative=True), wide=True),
             panel("annual-rainfall", "Annual rainfall",
                   "Observed totals in mm. See the table below for days covered in each year.",
-                  make_yearly_chart({station: monthly})),
+                  make_yearly_chart({station: monthly}, today)),
             panel("monthly-overlay", "Monthly rainfall",
                   "Open circles indicate months with missing days. Click a year to hide or show it.",
-                  make_monthly_overlay({station: monthly})),
+                  make_monthly_overlay({station: monthly}, today)),
             panel("daily-overlay", "Daily rainfall",
                   "Daily maximum reported totals in mm, aligned by calendar date across leap years.",
                   make_daily_overlay({station: daily}), wide=True),
@@ -369,14 +391,16 @@ def build_html(data_dir: Path, output_dir: Path) -> Path:
       <div class="table" tabindex="0" role="region" aria-label="Weather records by year">
       <table><thead><tr><th>Year</th><th>High °C</th><th>Low °C</th><th>Frost days</th><th>Hot days</th><th>Days with 24 h</th>
       <th>Wettest day</th><th>Longest dry streak</th><th>Days with rain data</th></tr></thead>
-      <tbody>{records_table(days, daily, years)}</tbody></table></div>
-      <p class="note">Dry streaks count consecutive dates with 0 mm recorded. Missing dates end a streak. Partial days can understate rain.</p></article>
+      <tbody>{records_table(days, daily, years, end_of_day, today)}</tbody></table></div>
+      <p class="note">Dry streaks require consecutive completed days with a maximum of 0 mm and a reading at or after 23:50.
+      Gaps break the streak. Rain coverage counts dates through today.</p></article>
     </section>
     <footer id="coverage">
       <strong>Data coverage · Updated {today:%d %b %Y} · Europe/Vienna</strong>
-      <p>Coverage counts ten-minute intervals with a temperature or rain reading during the seven previous calendar days.</p>
+      <p>Coverage counts ten-minute intervals with API readings for each sensor over the previous seven calendar days.</p>
       <details><summary>How the charts work</summary>
       <p>Outdoor temperatures combine historical exports with automatic station readings. Daily means average the 24 local clock hours.
+      Both occurrences of 02:00 contribute to the same clock hour when clocks go back.
       Monthly and hourly comparisons need at least {MIN_PROFILE_DAYS} qualifying days per month.</p>
       <p>Rainfall totals sum the highest reported cumulative rain per local day. A sampled date can contain just one reading.
       Years with unequal coverage may appear drier because of missing observations.</p></details>

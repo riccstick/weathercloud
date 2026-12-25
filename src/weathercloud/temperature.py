@@ -7,12 +7,11 @@ import io
 import math
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import mean
-from zoneinfo import ZoneInfo
 
-from weathercloud.plot_rainfall import decode_csv, parse_timestamp
+from weathercloud.plot_rainfall import STATION_ZONE, decode_csv, parse_timestamp
 
 MIN_PROFILE_DAYS = 20
 
@@ -29,27 +28,39 @@ class TemperatureDay:
 
 
 def load_temperatures(data_dir: Path, observations: list[dict]) -> dict[date, TemperatureDay]:
-    """Combine outdoor CSV and API readings. Prefer API values at matching local times."""
+    """Combine outdoor CSV and API readings. Prefer API values at matching instants."""
     samples: dict[datetime, float] = {}
     for path in sorted(data_dir.glob("*.csv")):
         reader = csv.DictReader(io.StringIO(decode_csv(path)), delimiter=";")
         if not reader.fieldnames or "Temperatur (°C)" not in reader.fieldnames:
             continue
+        seen = set()
         for row in reader:
+            raw_stamp = row[reader.fieldnames[0]]
             raw = (row.get("Temperatur (°C)") or "").strip()
+            if not raw and not raw_stamp.strip():
+                continue
+            stamp = parse_timestamp(raw_stamp)
+            if stamp.tzinfo is None:
+                # The chronological CSV repeats local timestamps when clocks go back.
+                local = stamp.replace(tzinfo=STATION_ZONE, fold=int(stamp in seen))
+                seen.add(stamp)
+                stamp = local
             if raw:
-                stamp = parse_timestamp(row[reader.fieldnames[0]])
-                samples[stamp.replace(tzinfo=None)] = float(raw.replace(",", "."))
+                samples[stamp.astimezone(UTC)] = float(raw.replace(",", "."))
 
     for record in observations:
         if record.get("temperature_c") is not None:
             stamp = datetime.fromisoformat(record["timestamp"])
-            samples[stamp.replace(tzinfo=None)] = float(record["temperature_c"])
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=STATION_ZONE)
+            samples[stamp.astimezone(UTC)] = float(record["temperature_c"])
 
     grouped = defaultdict(lambda: defaultdict(list))
     for stamp, value in samples.items():
         if math.isfinite(value):
-            grouped[stamp.date()][stamp.hour].append(value)
+            local = stamp.astimezone(STATION_ZONE)
+            grouped[local.date()][local.hour].append(value)
 
     result = {}
     for day, buckets in grouped.items():
@@ -69,14 +80,13 @@ def monthly_profiles(days: dict[date, TemperatureDay]) -> dict[tuple[int, int], 
     return {key: group for key, group in groups.items() if len(group) >= MIN_PROFILE_DAYS}
 
 
-def recent_coverage(observations: list[dict], end: date) -> tuple[int, int]:
-    """Count sampled ten-minute slots over seven closed local days, including DST changes."""
-    zone = ZoneInfo("Europe/Vienna")
+def recent_coverage(observations: list[dict], end: date, field: str) -> tuple[int, int]:
+    """Count one sensor's ten-minute slots over seven closed local days, including DST changes."""
     start = end - timedelta(days=7)
-    first, last = (int(datetime.combine(d, datetime.min.time(), zone).timestamp()) for d in (start, end))
+    first, last = (int(datetime.combine(d, datetime.min.time(), STATION_ZONE).timestamp()) for d in (start, end))
     slots = {
         int(r["epoch"]) // 600 for r in observations
         if first <= int(r["epoch"]) < last
-        and (r.get("temperature_c") is not None or r.get("rain_today_mm") is not None)
+        and r.get(field) is not None
     }
     return len(slots), (last - first) // 600

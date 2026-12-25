@@ -49,7 +49,11 @@ This uses Weathercloud's unofficial, reverse-engineered API, which may change. I
 
 The Langau dashboard combines outdoor temperature from the CSV column `Temperatur (°C)` with the station's JSONL readings. Choose a month to compare hourly profiles across years, or a year to view daily ranges and the temperature calendar. Each daily mean weights the 24 local clock hours equally. Monthly averages and hourly profiles require at least 20 days with a reading in every clock hour. Frost days (below 0 °C) and hot days (at least 30 °C) also require all 24 hours. Observed extremes include sparse days.
 
-The seven-day coverage indicator counts ten-minute intervals with a temperature or rain reading during the previous seven complete days in Vienna. Below 90% coverage, the dashboard warns about missed extremes and rainfall. Cumulative rainfall includes only observed daily maxima. A gap breaks the line and the sum resumes with the next observed day. Missing dates also break dry streaks.
+When clocks go back, both occurrences of 02:00 contribute readings to the same clock-hour mean. API readings override CSV values only at matching instants.
+
+The dashboard counts ten-minute API intervals separately for temperature and rain during the previous seven complete days in Vienna. Each sensor gets its own warning below 90% coverage.
+
+Monthly and yearly rain coverage counts dates through today. Cumulative rainfall includes only observed daily maxima. A gap breaks the line and the sum resumes with the next observed day. Dry streaks require consecutive completed days with a maximum of 0 mm and a cumulative reading in the final ten-minute slot (23:50 or later). A missing or unconfirmed day breaks the streak.
 
 Generate the page locally with:
 

@@ -5,10 +5,15 @@ for (const [id, choices] of Object.entries(charts)) {
   const selector = document.getElementById(id + "-choice");
   function draw() {
     const figure = choices[selector ? selector.value : "default"];
-    if (!figure.data.length || figure.data.every(trace => !trace.y?.length)) {
+    const hasReadings = figure.data.some(trace => trace.type === "heatmap"
+      ? trace.z?.some(row => row?.some(Number.isFinite))
+      : trace.y?.some(Number.isFinite));
+    if (!hasReadings) {
+      if (target.data) Plotly.purge(target);
       target.textContent = "No readings available for this period.";
       return;
     }
+    if (!target.data) target.textContent = "";
     Plotly.react(target, figure.data, figure.layout, config);
   }
   selector?.addEventListener("change", draw);

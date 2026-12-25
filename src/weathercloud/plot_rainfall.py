@@ -11,14 +11,16 @@ import json
 import math
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
 
 
 PRIMARY_STATION_ID = "7978634673"
+STATION_ZONE = ZoneInfo("Europe/Vienna")
 
 
 @dataclass(frozen=True)
@@ -64,9 +66,12 @@ def parse_timestamp(value: str) -> datetime:
 
 def add_daily_rainfall(
     daily_maxima: dict[date, float], raw_date: str, raw_rain: str, path: Path, line_number: int
-) -> None:
+) -> datetime:
     try:
-        observation_date = parse_timestamp(raw_date).date()
+        stamp = parse_timestamp(raw_date)
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(STATION_ZONE)
+        observation_date = stamp.date()
         rain_mm = float(raw_rain.replace(",", "."))
     except ValueError as exc:
         raise ValueError(
@@ -77,12 +82,20 @@ def add_daily_rainfall(
 
     previous = daily_maxima.get(observation_date, 0.0)
     daily_maxima[observation_date] = max(previous, rain_mm)
+    return stamp
 
 
 def load_daily_rainfall(
     data_dir: Path, station_id: str = PRIMARY_STATION_ID
 ) -> dict[date, float]:
     """Read one station's daily cumulative rainfall from CSV and JSONL files."""
+    return load_rainfall_with_coverage(data_dir, station_id)[0]
+
+
+def load_rainfall_with_coverage(
+    data_dir: Path, station_id: str = PRIMARY_STATION_ID
+) -> tuple[dict[date, float], set[date]]:
+    """Return daily maxima and dates sampled in the final ten-minute slot."""
     observations_dir = data_dir / "weathercloud-observations"
     csv_files = sorted(data_dir.glob("*.csv")) if station_id == PRIMARY_STATION_ID else []
     jsonl_files = sorted((observations_dir / station_id).glob("*.jsonl"))
@@ -93,6 +106,13 @@ def load_daily_rainfall(
         raise FileNotFoundError(f"No CSV or Weathercloud JSONL files found in {data_dir}")
 
     daily_maxima: dict[date, float] = {}
+    end_of_day = set()
+
+    def record(raw_date, raw_rain, path, line_number):
+        stamp = add_daily_rainfall(daily_maxima, raw_date, raw_rain, path, line_number)
+        if stamp.time() >= time(23, 50):
+            end_of_day.add(stamp.date())
+
     for path in csv_files:
         reader = csv.DictReader(io.StringIO(decode_csv(path)), delimiter=";")
         if not reader.fieldnames or "Regen (mm)" not in reader.fieldnames:
@@ -105,7 +125,7 @@ def load_daily_rainfall(
                 continue
 
             raw_date = (row.get(date_column) or "").strip()
-            add_daily_rainfall(daily_maxima, raw_date, raw_rain, path, line_number)
+            record(raw_date, raw_rain, path, line_number)
 
     for path in jsonl_files:
         with path.open("r", encoding="utf-8") as jsonl_file:
@@ -124,9 +144,9 @@ def load_daily_rainfall(
                 raw_date = observation.get("timestamp")
                 if not isinstance(raw_date, str):
                     raise ValueError(f"Missing timestamp in {path} at line {line_number}")
-                add_daily_rainfall(daily_maxima, raw_date, str(raw_rain), path, line_number)
+                record(raw_date, str(raw_rain), path, line_number)
 
-    return daily_maxima
+    return daily_maxima, end_of_day
 
 
 def summarize_monthly_rainfall(daily_rainfall: dict[date, float]) -> dict[tuple[int, int], MonthlyRainfall]:
